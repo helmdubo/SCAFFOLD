@@ -167,146 +167,18 @@ D2 review notes — known v0 conservatism, input for the tracer (E1):
 
 ---
 
-## Slice B — Contract repairs and cheap infrastructure
+## Slices B and C — Contract repairs and endpoint evidence (DONE)
 
-### Task Card B1 — Fix DD-39 cap/side sliding violation (F4)
+The original cards for these slices and the other archived tasks below
+are available with `git show a47b8568:docs/plans/uv_tracer_revision_plan.md`.
 
-Why now: an implemented contract is violated; the fix is a gate correction,
-not a redesign.
-
-```text
-GOAL
-  tube_with_cap must not emit SURFACE_SLIDING_CONTINUATION_CANDIDATE
-  between side top ring and cap rim; cap and side ScaffoldEdges must stay
-  in separate continuity components.
-
-INVESTIGATE FIRST
-  why the cap passes the "compatible side/dual-axis, not cap-like
-  single-axis" gate (SurfaceFlowCompatibilityEvidence rule B) or the
-  SideSurfaceContinuityEvidence consumption path in
-  scaffold_core/layer_3_relations/scaffold_graph_relations.py.
-  Likely cause: planar diamond cap yields DUAL_ALIGNMENT PatchAxes, so
-  "cap-like" cannot be detected from axis count alone. Owner-normal
-  divergence between the two edge-end occurrences is the contract-named
-  signal (DD-39: "not side-surface continuation when owner normals
-  diverge") — prefer strengthening the normal compatibility requirement
-  for cross-patch sliding promotion over inventing a new cap heuristic.
-
-ACCEPTANCE
-  1. No SURFACE_SLIDING_CONTINUATION_CANDIDATE between patches whose
-     owner normals at the shared node diverge below the compatible-normal
-     threshold (tube_with_cap case).
-  2. test_tube_with_cap_documents_known_cap_side_sliding_violation is
-     flipped to assert the contract (0 sliding pairs touching f_cap, no
-     2-edge component containing f_cap) and renamed accordingly.
-  3. Existing cylinder/cube-path tests stay green.
-  4. Minimal patch protocol: no refactor, no renames.
-
-ALLOWED FILES
-  scaffold_core/layer_3_relations/scaffold_graph_relations.py
-  scaffold_core/layer_3_relations/scaffold_continuity.py (only if needed)
-  scaffold_core/tests/test_canonical_fixture_baselines.py
-
-STOP CONDITIONS
-  - fix requires changing ScaffoldNode/Edge identity -> return to Architect
-  - fix requires a new evidence type -> return to Architect (moratorium)
-```
-
-### Task Card B2 — Vertex incidence index
-
-Why now: `incident_patch_chains_for_vertex` scans all patch chains per call
-(`patch_chain_incidence.py`); relation building calls it per vertex. This is
-O(V*PC) per rebuild and grows quadratically on production meshes.
-
-```text
-GOAL
-  one-pass vertex -> incident PatchChainIds index built once per Pass 1,
-  consumed by incidence queries and continuation building.
-
-ACCEPTANCE
-  1. Index is built inside Layer 3 build (single rebuild scope, not a
-     persistent cache; DD-16 full-rebuild policy preserved).
-  2. incident_patch_chains_for_vertex result order/content unchanged
-     (deterministic order test).
-  3. build_chain_continuations consumes the index.
-  4. No public model entity added.
-
-ALLOWED FILES
-  scaffold_core/layer_3_relations/patch_chain_incidence.py
-  scaffold_core/layer_3_relations/continuation.py
-  scaffold_core/layer_3_relations/build.py
-  scaffold_core/tests/test_patch_chain_incidence.py
-
-STOP CONDITIONS
-  - index wants to live in Layer 1 -> return to Architect
-```
-
-### Task Card B3 — Angle defect as a Layer 2 fact
-
-Why now: discrete Gaussian curvature (angle defect = 2*pi - sum of incident
-face corner angles at a vertex; boundary vertices use pi) is the raw
-measurement behind the Level A stitch-vs-split gate and distortion
-diagnostics. It is a pure measured geometry fact, legal in Layer 2.
-
-```text
-GOAL
-  per-vertex interior angle sum and angle defect stored as raw G2 facts.
-
-ACCEPTANCE
-  1. New fact fields measured in layer_2_geometry (vertex angle sum,
-     boundary flag used for the defect baseline).
-  2. No semantic interpretation in Layer 2 (no "developable" label —
-     numbers only; classification happens later in Layer 3+).
-  3. Tests: cube corner vertex defect = pi/2; flat interior vertex
-     defect ~ 0; tunnel fold vertices defect ~ 0 (folds are developable).
-  4. Inspection report includes the new facts behind detail="full".
-
-ALLOWED FILES
-  scaffold_core/layer_2_geometry/measures.py
-  scaffold_core/layer_2_geometry/facts.py
-  scaffold_core/layer_2_geometry/build.py
-  scaffold_core/pipeline/inspection.py
-  scaffold_core/tests/test_layer_2_geometry_facts.py
-
-STOP CONDITIONS
-  - any enum/label like DEVELOPABLE appears in Layer 2 -> stop
-```
-
----
-
-## Slice C — Endpoint evidence from topology (kills MISSING_ENDPOINT class)
-
-### Task Card C1 — Topology-first endpoint samples
-
-Why: F3 shows fold nodes lose endpoint evidence because samples derive from
-the directional-run pipeline, which degrades on closed/turning chains. A
-PatchChain end always has a first/last segment tangent in Layer 2 geometry,
-so the sample can be built directly from topology + local segment geometry,
-with the directional-run path kept as enrichment, not as a prerequisite.
-
-```text
-GOAL
-  PatchChainEndpointSample exists for every PatchChain end that has at
-  least one geometric segment, even when ChainDirectionalRun is UNKNOWN.
-
-ACCEPTANCE
-  1. l_corridor_tunnel_seamed_folds: MISSING_ENDPOINT_EVIDENCE count
-     drops from 6 to 0 (flip the baseline assertion).
-  2. Sample provenance distinguishes RUN_DERIVED vs LOCAL_SEGMENT sources.
-  3. No change to PatchChain identity or Layer 1 records (DD-30).
-  4. Existing endpoint relation tests stay green.
-
-ALLOWED FILES
-  scaffold_core/layer_3_relations/patch_chain_endpoint_samples.py
-  scaffold_core/layer_3_relations/build.py
-  scaffold_core/tests/test_patch_chain_endpoint_samples.py
-  scaffold_core/tests/test_canonical_fixture_baselines.py
-
-STOP CONDITIONS
-  - requires new Layer 1 fields -> return to Architect
-```
-
----
+- B1 kept cap and side continuity separate while preserving ring flow on
+  the two-seam tube. Both cases are in `scaffold_core/tests/test_canonical_fixture_baselines.py`.
+- B2 indexed incident PatchChains once per Pass 1, preserving query order.
+- B3 recorded vertex angle sums and defects in Layer 2. The cube corner
+  has a defect of pi/2, the flat interior and tunnel folds about zero.
+- C1 made endpoint samples available from local segments even without a
+  directional run. The seamed tunnel went from six missing pairs to zero.
 
 ## Slice D — ConnectedDirectionFamily v0
 
@@ -370,20 +242,6 @@ ACCEPTANCE (fixture expectations are DD-43 verbatim)
      confidence. No trace/rail/UV/solve semantics.
   8. Inspection report exposes families behind detail="full".
   9. Existing tests stay green; AlignmentClass outputs unchanged.
-
-ALLOWED FILES
-  scaffold_core/layer_3_relations/direction_families.py (new)
-  scaffold_core/layer_3_relations/model.py
-  scaffold_core/layer_3_relations/build.py
-  scaffold_core/pipeline/inspection.py
-  scaffold_core/tests/test_direction_families.py (new)
-  scaffold_core/tests/test_canonical_fixture_baselines.py (add family
-  assertions only; do not flip alignment assertions)
-
-STOP CONDITIONS
-  - propagation wants to mutate ScaffoldContinuityComponent -> stop
-  - gate logic wants a new relation kind -> stop (moratorium)
-  - AlignmentClass consumers need migration -> stop, report
 ```
 
 ### Task Card D3 — Debug overlay channel
@@ -394,40 +252,11 @@ components (stable pseudo-random by id).
 
 ---
 
-## Slice E — Vertical tracer: skeleton frontier to pinned UVs
+## Slice E — Vertical tracer (archived)
 
-Purpose: validate which Layer 3 evidence a real consumer actually uses.
-This is a spike: deletable consumer tooling, NOT a G5 phase start.
-
-APPROVED home: `dev/tools/tracer_spike/` — outside scaffold_core, a
-pipeline consumer like the debug addon. No phase-rule exception is
-needed; the spike must not be imported by scaffold_core and must not
-move solve logic into the core. The "no Layer 5 during G3" rule stays
-fully in force for scaffold_core/.
-
-```text
-SCOPE
-  - input: fixtures beveled_wall_corner and l_corridor_tunnel_seamed_folds
-    (synthetic path), plus optional Blender smoke on a simple wall mesh.
-  - frontier v0: pick the longest ConnectedDirectionFamily as the spine;
-    stitch decision Level A only (angle defect budget ~ 0 required);
-    SEAM_SELF always splits; lay rails straight with arc-length
-    parametrization; no FeatureConstraints, no pin policy, no packing.
-  - output: UV coordinates for skeleton vertices + pinned flag; in
-    Blender smoke, write pins and call the built-in pinned conformal
-    unwrap for interior vertices (uv_transfer boundary file, spike only).
-  - deliverable: a compact report listing WHICH relation records the
-    frontier consumed and which it never read.
-
-STOP CONDITIONS
-  - any urge to add evidence types mid-spike -> note it in the report
-    instead of implementing.
-
-EXIT
-  Architect reviews the consumption report and plans Slice F.
-```
-
----
+The disposable pipeline consumer tested which Layer 3 evidence a skeleton
+frontier used. Its code and fixture reports are in
+`a47b8568:dev/tools/tracer_spike/`. Slice F records the findings.
 
 ## Slice F — Post-tracer revision (REPLANNED from the E1 consumption report)
 
@@ -578,24 +407,10 @@ into CFTUV's shapes:
    unchanged.
 ```
 
-### Task Card G1 — Island-local axis roles + inner loops (spike)
+### Cards G1–G3 — Archived spike experiments
 
-Project ConnectedDirectionFamily members onto two island-local axis roles
-(the H/V replacement, per Card 1/4 mapping); place inner boundary loops
-chain-by-chain like outer loops (Card 5). Spike-only.
-
-### Task Card G2 — Skeleton solve v0 (spike)
-
-P7 Card 4 in SCAFFOLD terms: union-find row/col graphs over ScaffoldNodes
-through axis-classified families; one variable per component; length
-equations with orientation_sign; gauge fixing; numpy dense lstsq; write
-canonical coords; linear chain rebuild. Sibling equivalence deferred to G4.
-Spike-only.
-
-### Task Card G3 — Anchor frontier v0 (spike)
-
-Replace lexicographic placement with anchor discovery + a reduced
-FrontierRank (viability, role, ingress, length). Card 1-2. Spike-only.
+The spike tested island-local axes, inner loops, the selection-wide
+skeleton and anchor placement. The G4 verdict below records the outcome.
 
 ### Task Card G3.3 — FINAL spike card: transport-consistent unfolded frame (hard stop after)
 
@@ -682,8 +497,9 @@ before attempting to solve multiseam looped bands in Layer 5. This slice
 exists specifically to prevent CFTUV-style runtime heuristics from
 reappearing inside `scaffold_core/layer_5_runtime/`.
 
-Draft artifact: `docs/architecture/scaffold_rail_trace_contract_draft.md`.
-It is not a G0 amendment until the user approves it.
+The user approved DD-46 and DD-47 after Slice O. The contracts are in
+`G0.md`. See `docs/architecture/scaffold_rail_trace_contract_draft.md` for
+the original proposal, fixtures and answers on loop and branch policy.
 
 Architectural guard for all Slice J cards:
 
@@ -696,83 +512,9 @@ Architectural guard for all Slice J cards:
 - No UV, pins, texel policy, packing, WORLD_UP or H/V semantics in Layer 3.
 ```
 
-### Task Card J1 — ScaffoldRail / ScaffoldTrace DD draft and consumer contract
+### Task Card J1 — ScaffoldRail / ScaffoldTrace contract draft (DONE)
 
-Status: DONE as draft (`docs/architecture/scaffold_rail_trace_contract_draft.md`);
-awaiting Architect/user approval before any implementation card.
-
-```text
-You are a disposable Architect-support session executing one docs-only
-Task Card for SCAFFOLD. Base on branch main.
-
-READ FIRST
-  1. AGENTS.md
-  2. G0.md sections defining ScaffoldTrace, ScaffoldCircuit, ScaffoldRail,
-     ConnectedDirectionFamily, RunEndpointJunction and DD-37/DD-43/DD-44/DD-45
-  3. docs/phases/G5a_skeleton_runtime.md
-  4. docs/plans/uv_tracer_revision_plan.md -> Slice J
-  5. scaffold_core/tests/test_layer_5_runtime.py ->
-     test_multiseam_cylinder_open_band_should_solve_xfail
-
-TASK CARD: J1 - ScaffoldRail / ScaffoldTrace contract draft
-
-GOAL
-  Draft the contract that will let G5a consume ordered, direction-stable
-  rails instead of deriving them locally. This is a docs-only contract
-  preparation card; do NOT implement rail evidence and do NOT change
-  layer_5_runtime solve behavior.
-
-CONTRACT CONTENT TO DRAFT
-  1. ScaffoldTrace: an ordered connected sequence over existing Layer 3
-     graph atoms (ScaffoldNode and RunEndpointJunction) and existing
-     directional evidence members. It is not Layer 1 identity and does
-     not mutate PatchChain / ScaffoldEdge grouping.
-  2. ScaffoldRail: a direction-stable ScaffoldTrace usable by Layer 5 as
-     a conditional axis input. It carries ordered member evidence ids,
-     endpoint node ids, per-member orientation sign in the transported
-     rail frame, branch/loop ambiguity records, crossing provenance and
-     confidence.
-  3. Loop policy: closed/looped families are not linearly ordered by
-     greedy traversal. The contract must state what remains ambiguous,
-     what is eligible to become an open rail after island cuts, and what
-     becomes a consistency check instead of a sign source.
-  4. Branch policy: valence > 2 never silently picks a trace. It emits
-     branch ambiguity unless an explicit future rule resolves it.
-  5. Consumer API: G5a may consume ScaffoldRail order/orientation when
-     present; when absent or ambiguous it must diagnose/degrade, not
-     reconstruct the missing rail in Layer 5.
-  6. Non-goals: no UV, pins, feature grammar, packing, WORLD_UP, H/V,
-     wall/floor labels, or runtime solve behavior in the Layer 3 contract.
-
-ACCEPTANCE
-  1. docs/plans/uv_tracer_revision_plan.md contains the drafted DD text
-     or points to a new docs/architecture draft file if the text is too
-     large for the plan.
-  2. docs/phases/G5a_skeleton_runtime.md states that multiseam rail-loop
-     collapse is blocked on ScaffoldRail/Trace and must not be fixed by
-     Layer 5 traversal heuristics.
-  3. The xfail comment for artist_cyl_multiseam names the missing
-     ScaffoldRail/Trace substrate, not a node-identity bug.
-  4. No production code behavior changes. `python -m pytest
-     scaffold_core/tests/test_layer_5_runtime.py` stays green.
-
-ALLOWED FILES
-  docs/plans/uv_tracer_revision_plan.md
-  docs/phases/G5a_skeleton_runtime.md
-  docs/architecture/scaffold_rail_trace_contract_draft.md (new, optional)
-  scaffold_core/tests/test_layer_5_runtime.py (comment / xfail text only)
-
-STOP CONDITIONS
-  - Any urge to modify scaffold_core/layer_3_relations or
-    scaffold_core/layer_5_runtime behavior -> stop and report.
-  - Any urge to edit G0.md directly -> stop; draft the amendment text in
-    docs only for user approval.
-  - Any rule requires choosing a branch trace at valence > 2 -> preserve
-    ambiguity and report the unresolved policy.
-
-Run `python -m pytest scaffold_core/tests/test_layer_5_runtime.py`.
-Commit message: "Draft ScaffoldRail contract gate for multiseam G5a".
-```
+The original drafting instructions are archived at `a47b8568`.
 
 ### Task Card J2 — ScaffoldTrace / ScaffoldRail v0 implementation
 
@@ -794,37 +536,15 @@ Result:
   Layer 5 traversal heuristic was added.
 ```
 
-Acceptance run:
-
-```text
-python -m pytest scaffold_core/tests
-```
-
-Commit message: "Implement ScaffoldTrace and ScaffoldRail v0".
-
 ## Sidecar K — Scaffold Graph Viewer QA tool
 
 This is development tooling only. It lives outside `scaffold_core/` and must
 consume exported JSON rather than recreate Scaffold relations.
 
-### Task Card K1 — Flat topological graph viewer
+### Task Card K1 — Flat topological graph viewer (DONE)
 
-Status: DONE. Implemented in `dev/tools/scaffold_graph_viewer/`.
-
-Result:
-
-```text
-- Static web viewer for raw full inspection JSON or
-  scaffold_graph_viewer_payload_v1 wrapper payloads.
-- Displays ScaffoldNode / RunEndpointJunction atoms, ScaffoldEdges,
-  ConnectedDirectionFamily members, ScaffoldTrace members and ScaffoldRail
-  members in a flat topological graph.
-- Loop/coincident endpoint aliases are display-only visual nodes with a
-  canonical_id back to the real graph atom.
-- Side inspector exposes raw properties; layer toggles and id search support
-  QA without adding viewer-side Scaffold logic.
-- Export scripts exist for in-repo fixtures and active Blender mesh snapshots.
-```
+See [the viewer guide](../../dev/tools/scaffold_graph_viewer/README.md)
+for the payload format, exports and inspection controls.
 
 Guard:
 
@@ -836,57 +556,16 @@ or ambiguous.
 
 ### Task Card G4 — walls.004 validation gate
 
-User reruns Blender spike v3 on walls.004 after G1-G3. Pass criteria:
-rails straight, rows aligned, windows preserved, islands comparable to the
-CFTUV reference. Only after PASS: draft G5 phase-start contracts
-(FeatureConstraint-free skeleton solve + frontier as Layer 5 modules) from
-the validated spike behavior.
+Archived at Git revision `a47b8568`. The steps below describe the frozen
+experiment. Current Blender checks live in `dev/tools/blender_smoke/`.
 
-First visible end-to-end UV result. Validates the pinned-skeleton +
-conformal-fill split on real geometry. The user runs and validates this
-inside Blender (Tier 3); agents only prepare the script.
+1. Select seamed wall faces in `walls.004`.
+2. Run the archived Blender script to write skeleton UVs and pins and
+   call the conformal unwrap.
+3. Check straight rails, aligned rows, windows and island boundaries
+   against the CFTUV reference.
 
-```text
-GOAL
-  dev/tools/tracer_spike/blender_run.py — a script the user runs from
-  Blender's Text Editor or `blender --python`, which:
-  1. reads the active object's selected faces via
-     scaffold_core.layer_0_source.blender_io.read_source_mesh_from_blender;
-  2. runs Pass 0 / Pass 1;
-  3. runs the (typed, post-F1) tracer frontier to get islands + skeleton
-     UVs + pinned flags;
-  4. writes skeleton UVs into the active UV layer, sets pin flags on
-     those loops, offsets islands so they do not overlap;
-  5. calls bpy.ops.uv.unwrap (conformal) so Blender fills the interior
-     between pinned rails;
-  6. prints a compact per-island report (patches, stitched/blocked
-     seams with angle-defect reasons, rails, pinned counts) to console
-     and saves it next to the script.
-
-RULES
-  - bpy usage stays inside dev/tools/tracer_spike/blender_run.py;
-    scaffold_core/ untouched (blender_io is the existing read boundary);
-  - no operator/addon UI, no bl_info: a plain runnable script;
-  - mesh editing stays Blender's: the script writes UVs and pins only.
-
-EXPECTATION MANAGEMENT (write into the report header)
-  v2 diagnoses reality gaps; it does not produce final-quality UVs.
-  Known limits: crude rail collapse math from spike v0, conservative
-  splits on asymmetric curved bevels, no scale/texel policy, naive
-  island offsets, interior quality depends on Blender's solver.
-
-USER VALIDATION CHECKLIST (manual, in Blender)
-  - select wall faces with seams marked, run script;
-  - UV editor: rails are straight lines, pins visible on rails;
-  - seams the gate stitched are interior straight stitches;
-  - cap-like patches are separate islands;
-  - report any crash/wrong island with the console dump.
-
-STOP CONDITIONS
-  - any urge to modify scaffold_core -> report instead;
-  - pinned unwrap API mismatch with target Blender version -> document
-    the version used and the call that works.
-```
+See the G4 verdict above for the headless evidence and freeze decision.
 
 ---
 

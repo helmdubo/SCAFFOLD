@@ -8,8 +8,8 @@ The current implementation focus is **Scaffold Core**: an immutable B-rep-inspir
 
 ```text
 AGENTS.md                  # agent router and operating rules
-G0.md                      # compact canonical architecture contract
-Scaffold_G0.md             # pointer to current G0 files
+G0.md                      # canonical architecture contract
+Scaffold_G0.md             # G0 entry point and archive reference
 docs/context_map.yaml      # machine-readable routing/index
 docs/                      # modular architecture, phase, layer and agent-rule docs
 scaffold_core/             # core implementation package
@@ -17,19 +17,15 @@ scaffold_core/             # core implementation package
 
 ## Current phase
 
-```text
-G3 - Derived Relations
-```
+**G5a — Skeleton Runtime** is active alongside **G4a — Strip and bevel features**.
 
-G3 derives relations from completed G1 topology and G2 geometry:
+- Layers 0–3 capture the mesh and derive topology, geometry and relations.
+- Layer 4 recognises strips and bevels. Its constraints reach the solve through `FeatureConstraint`.
+- The `user_filters` stage runs between Layers 4 and 5 and emits `SeamDirective` records.
+- Layer 5 assembles quilts, solves the skeleton and writes UVs through `uv_transfer.py`.
 
-- Layer 0 — Source Mesh Snapshot
-- Layer 1 — Immutable Topology Snapshot
-- Layer 2 — Geometry Facts
-- Layer 3 - Derived Relations
-- Pipeline relation-building integration
-
-Future feature, runtime, API and UI layers are intentionally not created yet.
+The debug add-on lives in `dev/tools/scaffold_graph_debug/`. The public API
+and UI packages remain deferred. See [AGENTS.md](AGENTS.md) for phase boundaries.
 
 ## Versioning
 
@@ -84,16 +80,10 @@ feature facts, pin facts or UV solve facts.
 
 ## G3 relations policy
 
-Initial G3a work is limited to:
-
-```text
-PatchAdjacency
-DihedralKind
-RelationSnapshot
-```
-
-Continuation, junction relations, AlignmentClass, PatchAxes and
-WorldOrientation are deferred to later G3 slices.
+Layer 3 derives relations including adjacency, continuation, alignment,
+junctions, direction families, traces and rails. Relation contracts remain
+frozen under [G0.md](G0.md). `WorldOrientation` remains deferred. The world
+vertical is an option of the user-filter stage (DD-55).
 
 ## Agent workflow
 
@@ -126,7 +116,7 @@ The Blender add-on wrapper may later live separately as:
 scaffold/
 ```
 
-The add-on wrapper is intentionally deferred during G3. Do not create `scaffold/` during G3.
+The standalone `scaffold/` wrapper remains deferred.
 
 Recommended Blender add-on metadata:
 
@@ -165,7 +155,8 @@ scaffold_core/tests/test_module_docstrings.py
 | Need | Read |
 |---|---|
 | Architecture contract | `G0.md` |
-| Current phase | `docs/phases/G3_derived_relations.md` |
+| G5a skeleton runtime and UV writing | [G5a](docs/phases/G5a_skeleton_runtime.md) |
+| G4a strip and bevel features | [G4a](docs/phases/G4a_strip_feature.md) |
 | G2 geometry facts | docs/phases/G2_geometry_facts.md |
 | G3 derived relations | docs/phases/G3_derived_relations.md |
 | Segmentation / shell policy | `docs/architecture/segmentation_shell_policy.md` |

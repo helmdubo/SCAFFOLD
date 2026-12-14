@@ -6,6 +6,10 @@ Scaffold Core is an immutable B-rep-inspired interpretation pipeline for topolog
 
 This file is a router, not the full architecture.
 
+Before changing UV recognition, joins or solve constraints, read
+[From recognition to UV constraints](docs/architecture/design_decisions.md#from-recognition-to-uv-constraints).
+Keep recognition, semantic relationships and solver constraints separate.
+
 Full architectural contract:
 
 ```text
@@ -253,7 +257,7 @@ one surface line on that side (plan Slice W Stage B, G0 DD-30). Nothing else
 in Layer 3 or Layer 5 reads it. A curve record and a multi-segment line as
 one run are later stages of `docs/architecture/chain_shape_contract_draft.md`.
 
-Approved tracer spike home (consumer tooling, outside scaffold_core):
+Archived tracer spike (consumer tooling outside scaffold_core, preserved at Git revision `a47b8568`):
 
 ```text
 dev/tools/tracer_spike/

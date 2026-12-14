@@ -79,6 +79,7 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from math import fsum
 from typing import Any, Mapping
 
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, normalize
@@ -87,6 +88,7 @@ from scaffold_core.layer_3_relations.scaffold_rails import cut_scaffold_rail, ra
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
 from scaffold_core.layer_5_runtime.axis_solve import (
+    RESIDUAL_TOLERANCE,
     RESIDUAL_TOLERANCE_PER_SPAN,
     AxisSolve,
     axis_span,
@@ -96,15 +98,13 @@ from scaffold_core.layer_5_runtime.islands import (
     PLANAR_PATCH_MIN_NORMAL_DOT,
     IslandAssembly,
     SeamRigidity,
-    chain_axis,
-    compose,
-    identity,
+    identity as _identity,
     is_rigid_seam,
-    rotate,
-    rotation_about,
+    rotate as _rotate,
     seam_rigidity,
     unfold_rotation,
 )
+from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
 
 # A run takes an axis in the rigid unfolded frame only within the planar
 # tolerance angle (~5 degrees, plan Slice S); steeper runs stay OBLIQUE.
@@ -131,8 +131,7 @@ class IslandSkeleton:
     vertex_by_run_end: Mapping[tuple[str, str], str] = field(default_factory=dict)
     rail_segments: tuple[ScaffoldRailSegment, ...] = ()
     rail_frame_conflicts: tuple[str, ...] = ()
-    # Frame-free island: the (AXIS_A, AXIS_B) vector of each OBLIQUE bridge
-    # run laid by a bridged right corner.
+    # Vector of a bridge from a bridged right corner or a certified strip.
     bridge_vector_by_run: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     # Ladder island: (vertex occurrence, patch) -> (source vertex, (u, v)) of
     # every boundary vertex, as the STRAIGHT_LADDER constraint places it.
@@ -178,7 +177,9 @@ class _SelectionLookups:
     rail_endpoints: Mapping[str, Any] = field(default_factory=dict)
 
 
-def build_island_skeletons(context: Any, assembly: IslandAssembly) -> tuple[IslandSkeleton, ...]:
+def build_island_skeletons(
+    context: Any, assembly: IslandAssembly, *, row_solver=None, development=None,
+) -> tuple[IslandSkeleton, ...]:
     relations = context.relation_snapshot
     geometry = context.geometry_facts
     lookups = _selection_lookups(context)
@@ -189,7 +190,7 @@ def build_island_skeletons(context: Any, assembly: IslandAssembly) -> tuple[Isla
         skeletons.append(_island_skeleton(
             island, assembly, relations, geometry, lookups,
             strip_by_island.get(island.id), strip_notes_by_island.get(island.id, ()),
-            ladders_by_island.get(island.id, ()),
+            ladders_by_island.get(island.id, ()), row_solver=row_solver, development=development,
         ))
     return tuple(skeletons)
 
@@ -269,11 +270,12 @@ def _selection_lookups(context: Any) -> _SelectionLookups:
     )
 
 
-def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None, strip_notes=(), ladders=()):
+def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None, strip_notes=(), ladders=(),
+                     *, row_solver=None, development=None):
     diagnostics: list[str] = list(strip_notes)
     patch_ids = set(island.patch_ids)
     runs = tuple(e for e in lookups.evidence_by_id.values() if str(e.patch_id) in patch_ids)
-    node_by_run_end, vertex_by_run_end = _node_map(island, runs, relations, lookups)
+    node_by_run_end, vertex_by_run_end = _node_map(island, runs, relations, lookups, geometry)
     for run_id, role in sorted(set(node_by_run_end) - set(vertex_by_run_end)):
         diagnostics.append(
             f"run end on a seam-cut mid-chain vertex touches both seam sides: {run_id}:{role} -> unpinned"
@@ -287,7 +289,9 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                                     rail_segments, diagnostics)
         strip = None
     strip_layout = None if strip is None else _strip_layout(strip, runs, node_by_run_end, diagnostics)
-    frame = None if strip_layout is not None else _unfolded_frame(island, assembly, geometry, lookups)
+    frame = None
+    if strip_layout is None and development is None:
+        frame = _unfolded_frame(island, assembly, geometry, lookups)
     length_of = None
     frame_coordinates = {"AXIS_A": None, "AXIS_B": None}
     bridge_vectors: dict[str, tuple[float, float]] = {}
@@ -295,7 +299,19 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
     ladder_outcomes: dict[str, str] = {}
     marked_rails: tuple[frame_free.MarkedRail, ...] = ()
     marked_lines: tuple[frame_free.MarkedLine, ...] = ()
-    if strip_layout is not None:
+    if development is not None:
+        # A patch may bend. Its individual run vectors are metric bridges
+        # in one common frame, with no snapping of sloping profiles.
+        roles = {e.id: "OBLIQUE" for e in runs}
+        signs = {}
+        for e in runs:
+            a = development[e.patch_id, e.start_source_vertex_id]
+            b = development[e.patch_id, e.end_source_vertex_id]
+            bridge_vectors[e.id] = b[0] - a[0], b[1] - a[1]
+        mismatches = ()
+        drift = RESIDUAL_TOLERANCE
+        diagnostics.append(f"{DEVELOPED_FRAME} isometric profile bridges")
+    elif strip_layout is not None:
         roles, signs, length_of = strip_layout
         mismatches = ()
         drift = None  # a strip island: each axis absorbs drift per metre of its own span
@@ -414,11 +430,13 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             ladder_outcomes, ladder_ties, runs, node_by_run_end,
             set(axis_a.coordinate_by_node) & set(axis_b.coordinate_by_node), diagnostics,
         )
-    if strip_layout is not None:
+    if development is not None:
+        layout = DEVELOPED_FRAME
+    elif strip_layout is not None:
         layout = STRIP_LAYOUT
     else:
         layout = FRAME_FREE if frame is None else UNFOLDED_FRAME
-    return IslandSkeleton(
+    skeleton = IslandSkeleton(
         island.id, node_by_run_end, roles, axis_a, axis_b, tuple(diagnostics),
         line_by_run=line_of,
         orientation_by_run=signs,
@@ -433,6 +451,9 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         fill_run_ids=fill_runs,
         unmeasured_run_ids=unmeasured,
     )
+    if row_solver is not None and layout == UNFOLDED_FRAME and frame_coordinates["AXIS_A"] is not None:
+        return row_solver(skeleton, runs, lookups, frame_coordinates, drift)
+    return skeleton
 
 
 def _join_marked_rails(island, runs, line_of, signs, length_by_line, ladders, vertex_by_run_end, relations, lookups,
@@ -574,8 +595,8 @@ def _strip_layout(strip, runs, node_by_run_end, diagnostics):
 
     The constraint lists the four uses in loop order. Uses at positions 0 and
     2 share one axis, 1 and 3 the other; the constraint's rail pair is AXIS_A
-    (without one, the pair with the longer target). Runs follow the loop direction, so walking the loop from the first
-    AXIS_A use gives +A, +B, -A, -B and the rectangle closes unmirrored. Each
+    (without one, the pair with the longer target). Walking the loop from the
+    positive rail gives +A, +B, -A, -B and the rectangle closes unmirrored. Each
     run's length is scaled by target / use length, so opposite sides come out
     equal. Returns None, with a diagnostic, when a use has no runs or the
     uses do not close the loop in the stated order (the END node of use i is
@@ -593,7 +614,13 @@ def _strip_layout(strip, runs, node_by_run_end, diagnostics):
         diagnostics.append(f"strip constraint not applied, its uses do not close the loop: {strip.patch_id}")
         return None
     if strip.rail_pair is not None:
-        first_a = strip.rail_pair
+        # A change of diagonals can rotate the starting use of the loop.
+        # Choose the positive rail by its own profile, never by face order.
+        def rank(index):
+            rail = runs_by_use[uses[index]]
+            return -fsum(e.length for e in rail), tuple(sorted(str(e.start_source_vertex_id) for e in rail))
+
+        first_a = min((strip.rail_pair, strip.rail_pair + 2), key=rank)
     else:
         first_a = 0 if strip.target_lengths[0] >= strip.target_lengths[1] else 1
     roles = {e.id: "OBLIQUE" for e in runs}
@@ -1007,14 +1034,48 @@ def _node_frame_mismatches(frame, runs, node_by_run_end, position_of_source) -> 
     return tuple(mismatched)
 
 
-def _node_map(island, runs, relations, lookups):
+def _run_path(e, geometry):
+    """The run's segments walked from its START vertex to its END vertex.
+
+    Each step is (segment length, segment position in the Chain's segment
+    order, source vertex reached). None when the segments are not one path.
+    """
+
+    chain_facts = geometry.chain_facts.get(e.parent_chain_id)
+    if chain_facts is None:
+        return None
+    # G2 numbers segments densely. Do not rescan a long slit for every short run.
+    steps = chain_facts.segments
+    if all(0 <= i < len(steps) and steps[i].segment_index == i for i in e.segment_indices):
+        position_by_index = {i: i for i in e.segment_indices}
+    else:
+        position_by_index = {segment.segment_index: i for i, segment in enumerate(steps)}
+    if not e.segment_indices or any(index not in position_by_index for index in e.segment_indices):
+        return None
+    segments = [chain_facts.segments[position_by_index[index]] for index in e.segment_indices]
+    current = str(e.start_source_vertex_id)
+    if current not in (str(segments[0].start_source_vertex_id), str(segments[0].end_source_vertex_id)):
+        segments.reverse()
+    path = []
+    for segment in segments:
+        ends = (str(segment.start_source_vertex_id), str(segment.end_source_vertex_id))
+        if current not in ends:
+            return None
+        current = ends[1] if current == ends[0] else ends[0]
+        path.append((segment.length, position_by_index[segment.segment_index], current))
+    if current != str(e.end_source_vertex_id):
+        return None
+    return path
+
+
+def _node_map(island, runs, relations, lookups, geometry):
     """Occurrence-level solve nodes (DD-37 does the splitting for us).
 
     Chain-end nodes are the PatchChain's own occurrence vertex ids: plain
     corners naturally share one occurrence across adjacent patch chains,
     while cut/self-seam sides carry distinct occurrences and stay split -
     closed rims therefore never collapse into contradiction cycles.
-    Mid-chain nodes are (source, patch_chain)-scoped; stitched chains
+    Mid-chain nodes distinguish repeated visits on a slit by face fan; stitched chains
     union both sides by source vertex.
     Also returns each run end's own vertex occurrence, the pin identity.
     """
@@ -1059,25 +1120,33 @@ def _node_map(island, runs, relations, lookups):
             ("START", str(e.start_source_vertex_id), True),
             ("END", str(e.end_source_vertex_id), False),
         ):
-            # A chain end sits on the occurrence picked above. At a mid-chain
-            # vertex it is the occurrence whose face fan holds the faces on the
-            # run's own edges; a seam cutting the vertex puts both sides there.
             if source_vertex in chain_end_sources:
-                occurrences = {_occurrence_for(source_vertex, prefer_start)}
+                occurrence = _occurrence_for(source_vertex, prefer_start)
+                node = f"occ:{occurrence}:pc:{e.patch_chain_id}"
             else:
+                # A slit can walk the SAME edge twice within one use. Only the
+                # segment on this visit identifies its face and hence its fan.
                 touching = _faces_at_run_end(e, source_vertex, lookups)
-                occurrences = {
-                    occurrence
-                    for occurrence in lookups.fan_vertices.get((str(e.patch_id), source_vertex), ())
-                    if lookups.fan_faces.get((str(e.patch_id), occurrence), frozenset()) & touching
-                }
-            if len(occurrences) == 1:
-                vertex_by_run_end[(e.id, role)] = str(next(iter(occurrences)))
-            node = (
-                f"occ:{vertex_by_run_end[(e.id, role)]}:pc:{e.patch_chain_id}"
-                if source_vertex in chain_end_sources
-                else f"mid:{source_vertex}:pc:{e.patch_chain_id}"
-            )
+                candidates = lookups.fan_vertices.get((str(e.patch_id), source_vertex), ())
+                split = len(touching) > 1
+                if split:
+                    side = geometry.patch_chain_facts.get(e.patch_chain_id)
+                    path = _run_path(e, geometry)
+                    index = path[0 if prefer_start else -1][1] if path else None
+                    faces = side.segment_side_face_ids if side else ()
+                    face = faces[index] if index is not None and index < len(faces) else None
+                    touching = touching & {str(face)} if face is not None else frozenset()
+                occurrences = [
+                    vertex for vertex in candidates
+                    if lookups.fan_faces[str(e.patch_id), vertex] & touching
+                ]
+                occurrence = occurrences[0] if len(occurrences) == 1 else None
+                visit = f":occ:{occurrence}" if split and len(candidates) > 1 else ""
+                node = f"mid:{source_vertex}{visit}:pc:{e.patch_chain_id}"
+            if occurrence is not None:
+                vertex_by_run_end[(e.id, role)] = str(occurrence)
+            else:
+                node = f"unresolved:{e.id}:{role}"
             raw[(e.id, role)] = node
 
     parents: dict[str, str] = {}
@@ -1108,12 +1177,11 @@ def _node_map(island, runs, relations, lookups):
         )
 
     stitched = set(island.stitched_chain_ids)
-    island_patches = set(island.patch_ids)
     uses_by_chain: dict[str, list] = {}
     for pc in patch_chain_by_id.values():
-        if str(pc.chain_id) in stitched and str(pc.patch_id) in island_patches:
+        if str(pc.chain_id) in stitched and str(pc.patch_id) in island_patch_set:
             uses_by_chain.setdefault(str(pc.chain_id), []).append(pc)
-    for chain_id, uses in uses_by_chain.items():
+    for uses in uses_by_chain.values():
         if len(uses) != 2:
             continue
         first, second = uses
@@ -1141,10 +1209,3 @@ def _faces_at_run_end(e, source_vertex: str, lookups) -> frozenset:
         if source_vertex in lookups.vertices_of_edge.get(str(edge_id), frozenset()):
             faces.update(lookups.faces_of_edge.get(str(edge_id), frozenset()))
     return frozenset(faces)
-
-
-_chain_axis = chain_axis
-_identity = identity
-_rotation = rotation_about
-_compose = compose
-_rotate = rotate

@@ -27,15 +27,13 @@ def build_loop_corners(topology: SurfaceModel) -> tuple[LoopCorner, ...]:
             continue
         for position, next_patch_chain_id in enumerate(loop.patch_chain_ids):
             previous_patch_chain_id = loop.patch_chain_ids[position - 1]
-            _previous_start, previous_end = patch_chain_vertices(topology, previous_patch_chain_id)
             next_start, _next_end = patch_chain_vertices(topology, next_patch_chain_id)
-            vertex_id = next_start if next_start == previous_end else next_start
             corners.append(
                 LoopCorner(
                     id=f"loop_corner:{loop.id}:{position}",
                     patch_id=loop.patch_id,
                     loop_id=loop.id,
-                    vertex_id=vertex_id,
+                    vertex_id=next_start,
                     previous_patch_chain_id=previous_patch_chain_id,
                     next_patch_chain_id=next_patch_chain_id,
                     position_in_loop=position,

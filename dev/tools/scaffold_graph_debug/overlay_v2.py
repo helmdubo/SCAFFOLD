@@ -92,7 +92,6 @@ LAYER_SPECS = (
     ),
     LayerSpec("show_bevel_not_isolated", "Scaffold_Bevel_Not_Isolated", "Bevel, not isolated", GROUP_BEVELS, False),
 )
-LAYER_BY_PROP = {spec.prop: spec.layer for spec in LAYER_SPECS}
 
 LEGENDS = {
     GROUP_STRUCTURE: (

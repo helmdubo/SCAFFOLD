@@ -29,12 +29,6 @@ FORBIDDEN_MODULE_NAMES = {
     "registry",
 }
 
-# Opened by the project owner ahead of the docs/context_map.yaml amendment
-# (docs/plans/uv_tracer_revision_plan.md, decision 14): Layer 4 v0, the strip
-# feature. Layer 4 imports Layers 0-3 only; Layer 5 may import Layer 4.
-OPENED_AHEAD_OF_CONTEXT_MAP = {"scaffold_core/layer_4_features"}
-
-
 def _read_context_map_lines() -> list[str]:
     return CONTEXT_MAP_PATH.read_text(encoding="utf-8").splitlines()
 
@@ -86,15 +80,6 @@ def _list_items_under_section(section: str, subsection: str | None = None) -> tu
     return tuple(items)
 
 
-def _phase_forbidden_dirs() -> tuple[Path, ...]:
-    phase = _current_phase()
-    return tuple(
-        REPO_ROOT / item
-        for item in _list_items_under_section("phase_forbidden_dirs", phase)
-        if item not in OPENED_AHEAD_OF_CONTEXT_MAP
-    )
-
-
 def _layer_by_package() -> dict[str, int]:
     return {
         package_name: index
@@ -134,8 +119,17 @@ def _layer_index(parts: tuple[str, ...]) -> int | None:
 
 
 def test_current_phase_forbidden_directories_do_not_exist() -> None:
-    existing_forbidden_dirs = [path for path in _phase_forbidden_dirs() if path.exists()]
+    forbidden = _list_items_under_section("phase_forbidden_dirs", _current_phase())
+    assert forbidden
+    existing_forbidden_dirs = [path for path in forbidden if (REPO_ROOT / path).exists()]
     assert not existing_forbidden_dirs
+
+
+def test_current_phase_lists_each_implemented_layer() -> None:
+    allowed = _list_items_under_section("phase_allowed_dirs", _current_phase())
+    for layer in _list_items_under_section("layer_order"):
+        if (PACKAGE_ROOT / layer).is_dir():
+            assert f"scaffold_core/{layer}" in allowed
 
 
 def test_forbidden_generic_module_names_do_not_exist() -> None:

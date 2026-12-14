@@ -4,6 +4,16 @@ This file mirrors the authoritative DD register in `G0.md`.
 
 Agents may read this file for quick lookup. If it disagrees with `G0.md`, `G0.md` wins.
 
+## From recognition to UV constraints
+
+Apply DD-06, DD-14, DD-15, DD-18, DD-26, DD-49 and DD-55 together.
+
+1. Geometry supplies measurements. A tolerance may identify a candidate such as a RIGHT corner. Preserve the measured shape and the source occurrences.
+2. Resolve the meaning of a candidate from its relationships. Track which PatchChains share a support, which full rails belong to a strip, which contacts reach a junction and which seams are cut. A decision must identify its supporting relations and its scope.
+3. Pass accepted feature constraints and seam directives through their respective interfaces. The solver checks compatibility with the connected skeleton and explicit guides before imposing a hard equality. A recognition tolerance alone cannot justify fixing U or V. When support is ambiguous or a trial fails, record the outcome and preserve the last valid solution.
+
+For example, two unequal intervals on opposite rows can require a sloping side even when a corner is classified RIGHT. Test that the slope survives and that the opposite support stays straight. For bevels, test the actual sewn contact of a junction as well as the island count. Keep algorithm selection out of the artist's list of UV options.
+
 ## Glossary
 
 ### Current / implemented or conceptually active

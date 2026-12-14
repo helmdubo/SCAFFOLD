@@ -73,7 +73,9 @@ def build_geometry_facts(
         for chain in topology.chains.values()
     }
     selected_face_ids = _selected_face_ids(source)
-    source_vertex_angle_sums = _source_vertex_angle_sums(source, selected_face_ids)
+    corner_angles = {f: _face_corner_angles(source, f) for f in selected_face_ids
+                     if len(source.faces[f].vertex_ids) >= 3}
+    source_vertex_angle_sums = _source_vertex_angle_sums(source, corner_angles)
     source_vertex_boundary_flags = _source_vertex_boundary_flags(source, selected_face_ids)
     vertex_facts = {
         vertex.id: _build_vertex_geometry_facts(
@@ -85,7 +87,7 @@ def build_geometry_facts(
         )
         for vertex in topology.vertices.values()
     }
-    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology)
+    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology, corner_angles)
     patch_chain_facts = _build_patch_chain_geometry_facts(source, topology, chain_facts)
     return GeometryFactSnapshot(
         patch_facts=patch_facts,
@@ -453,10 +455,7 @@ def _source_vertex_run_for_chain(
     )
     fallback_run: list[SourceVertexId] = []
     for _, start_vertex_id, end_vertex_id in fallback_segments:
-        if not fallback_run:
-            fallback_run.extend((start_vertex_id, end_vertex_id))
-        else:
-            fallback_run.extend((start_vertex_id, end_vertex_id))
+        fallback_run.extend((start_vertex_id, end_vertex_id))
     return tuple(fallback_run), fallback_segments
 
 
@@ -554,22 +553,13 @@ def _selected_face_ids(source: SourceMeshSnapshot) -> tuple[SourceFaceId, ...]:
 
 def _source_vertex_angle_sums(
     source: SourceMeshSnapshot,
-    source_face_ids: tuple[SourceFaceId, ...],
+    corner_angles: dict[SourceFaceId, tuple[float, ...]],
 ) -> dict[SourceVertexId, float]:
     angle_sums: dict[SourceVertexId, float] = defaultdict(float)
-    for source_face_id in source_face_ids:
-        vertex_ids = source.faces[source_face_id].vertex_ids
-        if len(vertex_ids) < 3:
-            continue
-        for index, source_vertex_id in enumerate(vertex_ids):
-            angle_sums[source_vertex_id] += _face_corner_angle(source, source_face_id, index)
+    for face, angles in corner_angles.items():
+        for vid, angle in zip(source.faces[face].vertex_ids, angles):
+            angle_sums[vid] += angle
     return dict(angle_sums)
-
-
-def _face_corner_angle(source: SourceMeshSnapshot, source_face_id: SourceFaceId, index: int) -> float:
-    """Interior angle of a face at its corner `index`, in 0..2*pi."""
-
-    return _face_corner_angles(source, source_face_id)[index]
 
 
 def _face_corner_angles(source: SourceMeshSnapshot, source_face_id: SourceFaceId) -> tuple[float, ...]:
@@ -623,6 +613,7 @@ def _source_vertex_boundary_flags(
 def _build_local_face_fan_geometry_facts(
     source: SourceMeshSnapshot,
     topology: SurfaceModel,
+    corner_angles: dict[SourceFaceId, tuple[float, ...]],
 ) -> dict[str, LocalFaceFanGeometryFacts]:
     face_to_patch_id = {
         source_face_id: patch.id
@@ -677,6 +668,7 @@ def _build_local_face_fan_geometry_facts(
                         source,
                         source_vertex_id,
                         component_face_ids,
+                        corner_angles,
                     ),
                 )
 
@@ -784,6 +776,7 @@ def _source_vertex_angle_sum(
     source: SourceMeshSnapshot,
     source_vertex_id: SourceVertexId,
     source_face_ids: tuple[SourceFaceId, ...],
+    corner_angles: dict[SourceFaceId, tuple[float, ...]],
 ) -> float:
     total = 0.0
     for source_face_id in source_face_ids:
@@ -793,7 +786,7 @@ def _source_vertex_angle_sum(
         for index, face_source_vertex_id in enumerate(vertex_ids):
             if face_source_vertex_id != source_vertex_id:
                 continue
-            total += _face_corner_angle(source, source_face_id, index)
+            total += corner_angles[source_face_id][index]
     return total
 
 
@@ -834,14 +827,6 @@ def _is_patch_boundary_edge(
 
 def _face_points(source: SourceMeshSnapshot, source_face_id: SourceFaceId) -> tuple[Vector3, ...]:
     return tuple(_source_vertex_point(source, vertex_id) for vertex_id in source.faces[source_face_id].vertex_ids)
-
-
-def _source_edge_points(source: SourceMeshSnapshot, source_edge_id: SourceEdgeId) -> tuple[Vector3, Vector3]:
-    edge = source.edges[source_edge_id]
-    return (
-        _source_vertex_point(source, edge.vertex_ids[0]),
-        _source_vertex_point(source, edge.vertex_ids[1]),
-    )
 
 
 def _topology_vertex_point(source: SourceMeshSnapshot, vertex: Vertex) -> Vector3:

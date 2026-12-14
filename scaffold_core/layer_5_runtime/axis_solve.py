@@ -29,7 +29,9 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from math import isfinite
 from typing import Mapping
 
 RESIDUAL_TOLERANCE = 1e-5
@@ -41,10 +43,28 @@ GAUGE_WEIGHT = 1e6
 
 
 @dataclass(frozen=True)
+class AxisRow:
+    """Accepted equality of two node interpolants on this axis, on one face."""
+
+    run_id: str
+    face_id: str
+    edge_id: str
+    extension_edge_id: str
+    patch_id: str
+    vertex_id: str
+    source_vertex_id: str
+    left: tuple[tuple[str, float], ...]
+    right: tuple[tuple[str, float], ...]
+    already_aligned: bool = False
+
+
+@dataclass(frozen=True)
 class AxisSolve:
     axis: str
     coordinate_by_node: Mapping[str, float]
     residual_max: float
+    # Original solve-order indices, not indices into the sorted equation
+    # snapshot. Use contradiction_by_run to identify conflicting targets.
     unconstrained_components: tuple[int, ...]
     equation_count: int
     # Framed island: nodes whose coordinate is their frame coordinate alone
@@ -54,6 +74,11 @@ class AxisSolve:
     # tolerance) -> the largest such residual of that run, before the
     # contradictory components are dropped.
     contradiction_by_run: Mapping[str, float] = field(default_factory=dict)
+    # Submitted component offsets (start, end, signed target, run), including
+    # rejected groups. Only coordinate_by_node says which nodes were placed.
+    equations: tuple[tuple[str, str, float, str], ...] = ()
+    # A row already satisfied adds provenance without changing the solution.
+    rows: tuple[AxisRow, ...] = field(default=(), compare=False)
 
 
 def axis_components(runs, roles, role_name, node_by_run_end):
@@ -142,7 +167,8 @@ def solve_axis(
     }
     frame_only = frozenset(node for node, component in component_of.items() if component in alone)
     return AxisSolve(
-        axis_name, coordinate_by_node, residual_max, unconstrained, len(equations), frame_only, contradiction_by_run
+        axis_name, coordinate_by_node, residual_max, unconstrained, len(equations), frame_only, contradiction_by_run,
+        equations=tuple(sorted(equations)),
     )
 
 
@@ -269,6 +295,10 @@ def _place_groups(axis_name, coords, equations, component_of, excluded, frame_co
 def _equation_groups(equations) -> list[list[str]]:
     """Components joined by equations, each group sorted, groups by first member."""
 
+    return _connected_groups((a, b) for a, b, _, _ in equations)
+
+
+def _connected_groups(links):
     parents: dict[str, str] = {}
 
     def find(item: str) -> str:
@@ -278,7 +308,7 @@ def _equation_groups(equations) -> list[list[str]]:
             item = parents[item]
         return item
 
-    for start, end, _value, _eid in equations:
+    for start, end in links:
         ra, rb = find(start), find(end)
         if ra != rb:
             parents[max(ra, rb)] = min(ra, rb)
@@ -286,6 +316,85 @@ def _equation_groups(equations) -> list[list[str]]:
     for item in sorted(parents):
         members.setdefault(find(item), []).append(item)
     return [members[root] for root in sorted(members)]
+
+
+def row_groups(skeleton, runs, axis, rows):
+    """Group rows only where they share components or the same frame gauge."""
+
+    components, equations = _axis_equations(
+        axis, runs, skeleton.axis_role_by_run, skeleton.orientation_by_run, skeleton.node_by_run_end, None, None,
+    )
+    links = [(a, b) for a, b, _, _ in equations]
+    for _, pairs in rows:
+        nodes = [components[n] for pair in pairs for site in pair for n in site]
+        links.extend((nodes[0], n) for n in nodes)
+    root = {c: group[0] for group in _connected_groups(links) for c in group}
+    groups = {}
+    for label, pairs in rows:
+        anchor = next(iter(pairs[0][0]))
+        groups.setdefault(root[components[anchor]], []).append((label, pairs))
+    return groups.values()
+
+
+MAX_ROW_CONSTRAINTS = 128  # Bound the extra dense solve per connected block.
+
+
+def align_axis_rows(solve, runs, roles, signs, node_by_run_end, frame, drift, equalities, locked):
+    """Move only participating components, preserving each group's framed mean.
+
+    Each equality is a difference between two existing node interpolants.
+    Project the prior solution onto all their zero sets together. A component
+    is indivisible. No new length, sign, group, or pin is introduced.
+    """
+
+    if solve.unconstrained_components or solve.contradiction_by_run:
+        return solve, "CONTRADICTION"
+    components, equations = _axis_equations(solve.axis, runs, roles, signs, node_by_run_end, None, None)
+    before = solve.coordinate_by_node
+    fixed = {components[n] for n in locked | solve.frame_only_nodes}
+    constraints = []
+    for left, right in equalities:
+        coeff = Counter()
+        gap = 0.0
+        for side, sign in ((left, 1), (right, -1)):
+            for node, weight in side.items():
+                coeff[components[node]] += sign * weight
+                gap += sign * weight * before[node]
+        constraints.append(({c: w for c, w in coeff.items() if w and c not in fixed}, -gap))
+    if all(abs(gap) <= RESIDUAL_TOLERANCE for _, gap in constraints):
+        return solve, None
+    movable = {c for coeff, _ in constraints for c in coeff}
+    counts = Counter(components[n] for n in frame)
+    for group in _equation_groups(equations):
+        weights = {c: counts[c] for c in group if c in movable}
+        if weights:
+            constraints.append((weights, 0.0))
+    if len(constraints) > MAX_ROW_CONSTRAINTS:
+        return solve, "LIMIT"
+    # Minimum displacement satisfying A delta = b is A^T (A A^T)^-1 b.
+    # Dependent rows are possible. Check every original equality afterwards.
+    matrix = [[sum(w * other.get(c, 0.0) for c, w in coeff.items()) for other, _ in constraints]
+              for coeff, _ in constraints]
+    multipliers = _solve_dense(matrix, [gap for _, gap in constraints])
+    delta = {c: sum(k * coeff.get(c, 0.0) for k, (coeff, _) in zip(multipliers, constraints)) for c in sorted(movable)}
+    tolerance = max(RESIDUAL_TOLERANCE, drift)
+    if any(not isfinite(d) or abs(d) > tolerance for d in delta.values()):
+        return solve, "DRIFT"
+    if any(abs(sum(w * delta[c] for c, w in coeff.items()) - gap) > 1e-9 for coeff, gap in constraints):
+        return solve, "INCOMPATIBLE"
+    after = {n: value + delta.get(components[n], 0.0) for n, value in before.items()}
+    if any(n not in frame or abs(after[n] - frame[n]) > drift for n in before if after[n] != before[n]):
+        return solve, "FRAME_DRIFT"
+    values = {components[n]: value for n, value in after.items()}
+    worst = 0.0
+    for a, b, length, _ in equations:
+        span = values[b] - values[a]
+        if span * length <= 0.0:
+            return solve, "DIRECTION"
+        worst = max(worst, abs(span - length))
+    if worst > tolerance:
+        return solve, "RESIDUAL"
+    return replace(solve, coordinate_by_node=after, residual_max=worst), None
 
 
 def _lstsq(equations):

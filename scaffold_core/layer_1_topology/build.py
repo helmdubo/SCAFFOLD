@@ -78,13 +78,11 @@ def selected_edge_incidence(
 ) -> dict[SourceEdgeId, tuple[SourceFaceId, ...]]:
     """Map each source edge to selected faces that use it."""
 
-    selected = set(face_ids)
     incidence: dict[SourceEdgeId, list[SourceFaceId]] = defaultdict(list)
     for face_id in face_ids:
         face = source.faces[face_id]
         for edge_id in face.edge_ids:
-            if face_id in selected:
-                incidence[edge_id].append(face_id)
+            incidence[edge_id].append(face_id)
     return {edge_id: tuple(edge_face_ids) for edge_id, edge_face_ids in incidence.items()}
 
 
@@ -365,7 +363,7 @@ def _coalesce_boundary_runs(
     if len(runs) == 1:
         return tuple(runs)
 
-    if _can_merge_boundary_contexts(
+    if cycle[-1].end_vertex_id == cycle[0].start_vertex_id and _can_merge_boundary_contexts(
         runs[-1].patch_context,
         runs[0].patch_context,
         runs[-1].run_kind,
@@ -379,6 +377,35 @@ def _coalesce_boundary_runs(
         runs.pop()
 
     return tuple(runs)
+
+
+def _refine_shared_run(
+    run: _BoundaryRun,
+    continuations: dict[frozenset[SourceEdgeId], set[PatchId]],
+) -> tuple[_BoundaryRun, ...]:
+    """Keep a shared step only where both patch loops walk the same edge pair."""
+    if run.run_kind is not _BoundaryRunKind.PATCH_ADJACENCY_RUN:
+        return (run,)
+
+    sides = run.sides
+    closed = _run_start_vertex_id(run) == _run_end_vertex_id(run)
+    starts = [
+        i for i, side in enumerate(sides)
+        if (i == 0 and not closed)
+        or len(continuations[frozenset((sides[i - 1].edge_id, side.edge_id))]) != 2
+    ]
+    if len(starts) <= 1:
+        return (run,)
+
+    # A span crossing the loop origin stays first, with this use's own endpoints.
+    if starts[0] != 0:
+        origin = starts.pop()
+        sides = sides[origin:] + sides[:origin]
+        starts = [0] + [i + len(sides) - origin for i in starts]
+    return tuple(
+        _BoundaryRun(sides[a:b], run.patch_context, run.run_kind)
+        for a, b in zip(starts, starts[1:] + [len(sides)])
+    )
 
 
 def _run_source_edge_ids(run: _BoundaryRun) -> tuple[SourceEdgeId, ...]:
@@ -552,6 +579,8 @@ def build_topology_snapshot(source: SourceMeshSnapshot) -> SurfaceModel:
                 )
             )
 
+    draft_loops: dict[PatchId, list[tuple[tuple[_BoundaryRun, ...], bool]]] = defaultdict(list)
+    continuations: dict[frozenset[SourceEdgeId], set[PatchId]] = defaultdict(set)
     for patch_id in patch_face_ids:
         ordered_cycles = _order_boundary_cycles(tuple(boundary_sides_by_patch.get(patch_id, ())))
         closed_cycles = [
@@ -565,10 +594,21 @@ def build_topology_snapshot(source: SourceMeshSnapshot) -> SurfaceModel:
         )
         sorted_cycles.extend((cycle, closed) for cycle, closed in ordered_cycles if not closed)
 
-        for loop_index, (cycle, closed) in enumerate(sorted_cycles):
+        for cycle, closed in sorted_cycles:
+            runs = _coalesce_boundary_runs(cycle, edge_patch_contexts)
+            draft_loops[patch_id].append((runs, closed))
+            for run in runs:
+                if run.run_kind is _BoundaryRunKind.PATCH_ADJACENCY_RUN:
+                    for i, side in enumerate(run.sides):
+                        previous = run.sides[i - 1]
+                        if previous.end_vertex_id == side.start_vertex_id:
+                            continuations[frozenset((previous.edge_id, side.edge_id))].add(patch_id)
+
+    for patch_id in patch_face_ids:
+        for loop_index, (runs, closed) in enumerate(draft_loops[patch_id]):
             loop_id = BoundaryLoopId(f"loop:{patch_id}:{loop_index}")
             use_ids: list[PatchChainId] = []
-            boundary_runs = _coalesce_boundary_runs(cycle, edge_patch_contexts)
+            boundary_runs = (part for run in runs for part in _refine_shared_run(run, continuations))
 
             for position_in_loop, run in enumerate(boundary_runs):
                 chain_key = _chain_lookup_key_for_run(run)
