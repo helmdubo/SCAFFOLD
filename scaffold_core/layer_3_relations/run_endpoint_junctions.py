@@ -141,11 +141,9 @@ def _endpoint_from_chain_walk(
         return None
 
     if reversed_path:
-        oriented_path = tuple(reversed(source_path))
         start_position = len(chain_facts.segments) - (last_segment_index + 1)
         end_position = len(chain_facts.segments) - first_segment_index
     else:
-        oriented_path = source_path
         start_position = first_segment_index
         end_position = last_segment_index + 1
 

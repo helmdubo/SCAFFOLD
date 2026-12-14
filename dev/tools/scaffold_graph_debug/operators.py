@@ -94,7 +94,7 @@ class SCAFFOLDGRAPH_Settings(bpy.types.PropertyGroup):
     )
     world_up_axis: EnumProperty(
         name="Up axis",
-        description="The world vertical of the user filter",
+        description="World direction for the split filter and height alignment, each enabled separately",
         items=[(axis, axis, f"{axis} is up") for axis in ("+Z", "-Z", "+Y", "-Y", "+X", "-X")],
         default="+Z",
     )
@@ -104,6 +104,23 @@ class SCAFFOLDGRAPH_Settings(bpy.types.PropertyGroup):
         default=45.0,
         min=0.0,
         max=90.0,
+    )
+    uv_height_mode: EnumProperty(
+        name="Height in V",
+        description="Use the bottom of the selection as a shared V origin when unwrapping quilts, without packing",
+        items=[
+            ("OFF", "Off", "Keep the default quilt layout"),
+            ("WORLD", "World axis", "Align V to the selected world up axis"),
+            ("NEAREST", "Nearest mesh axis", "Follow the dominant mesh direction near the selected world up axis"),
+        ],
+        default="OFF",
+    )
+    uv_height_scale: FloatProperty(
+        name="UV per unit",
+        description="UV distance per world unit, shared by all quilts in this unwrap",
+        default=0.25,
+        min=0.000001,
+        precision=6,
     )
     show_labels: BoolProperty(name="Labels", default=False, update=_on_visibility_changed)
     line_thickness: FloatProperty(
@@ -247,6 +264,7 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
     bl_idname = "scaffold_graph_debug.write_uv_g5a"
     bl_label = "Write UV (G5a)"
     bl_description = "Run the G5a skeleton solve and write pinned UVs (U > Unwrap fills the rest)"
+    bl_options = {"REGISTER", "UNDO"}
 
     unwrap_quilts = False
 
@@ -255,6 +273,7 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
             from .session import _add_repo_root_to_path, filter_from_settings, object_space_up
 
             _add_repo_root_to_path()
+            from scaffold_core.core.diagnostics import DiagnosticSeverity
             from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
             from scaffold_core.layer_4_features.model import FeatureOptions
             from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
@@ -282,9 +301,26 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
                 run_pass_2_features(run_pass_1_relations(run_pass_0(source)), options),
                 FilterOptions(world_up=world_up, horizontal_angle_degrees=angle),
             )
+            if pipeline.diagnostics.has_blocking:
+                issue = next(d for d in pipeline.diagnostics.diagnostics if d.severity is DiagnosticSeverity.BLOCKING)
+                self.report({"ERROR"}, f"{issue.code}: {issue.message}")
+                return {"CANCELLED"}
             result = run_skeleton_solve(pipeline)
-            writer = write_quilt_uvs if self.unwrap_quilts else write_pinned_uvs
-            report = writer(context, result)
+            if self.unwrap_quilts and settings.uv_height_mode != "OFF":
+                from .session import WORLD_UP_BY_AXIS
+                from scaffold_core.pipeline.height_layout import make_height_layout
+
+                layout = make_height_layout(
+                    source, result,
+                    mode=settings.uv_height_mode,
+                    matrix_world=tuple(tuple(row) for row in context.object.matrix_world),
+                    scale=settings.uv_height_scale,
+                    up=WORLD_UP_BY_AXIS[settings.world_up_axis],
+                )
+                report = write_quilt_uvs(context, result, layout=layout)
+            else:
+                writer = write_quilt_uvs if self.unwrap_quilts else write_pinned_uvs
+                report = writer(context, result)
             directives = Counter(d.kind.value for d in pipeline.filter_snapshot.directives)
             summary = (
                 f"quilts:{len(result.assembly.islands)} "
@@ -305,23 +341,36 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
                     tail += f" degenerate:{report['charts_degenerate']}"
             else:
                 tail = " | U > Unwrap to fill"
-            self.report({"INFO"}, summary + tail)
+            level = "INFO"
+            if height := report.get("layout"):
+                tail += (
+                    f" | height {height['mode']}, aligned {height['aligned']}, "
+                    f"placed only {height['unsupported']}, max V error {height['max_error']:.3g}"
+                )
+                counts = Counter(message.partition(" ")[0] for message in height["diagnostics"])
+                print(f"[scaffold G5a] height axis {height['axis']}, origin {height['origin']}, {dict(counts)}")
+                for code in ("HEIGHT_AXIS_AMBIGUOUS", "HEIGHT_AXIS_NO_SUPPORT"):
+                    if counts[code]:
+                        level = "WARNING"
+                        tail += f" | {code}, using world axis"
+            self.report({level}, summary + tail)
         except Exception as exc:  # noqa: BLE001 - surface errors to the artist
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         return {"FINISHED"}
 
 
-class SCAFFOLDGRAPH_OT_WriteUVQuilts(SCAFFOLDGRAPH_OT_WriteUV):
+class SCAFFOLDGRAPH_OT_WriteUVQuilts(bpy.types.Operator):
     bl_idname = "scaffold_graph_debug.write_uv_quilts"
     bl_label = "Write UV and unwrap quilts"
     bl_description = (
-        "Run the solve, write pinned UVs and lay each quilt as one chart by Blender's conformal unwrap; "
-        "the mesh's seams are restored afterwards"
+        "Unwrap each quilt as one chart, apply optional height alignment and restore the mesh seams"
     )
     bl_options = {"REGISTER", "UNDO"}
 
     unwrap_quilts = True
+    # Subclassing a registered operator loses the parent's RNA callback in Blender 4.5.
+    execute = SCAFFOLDGRAPH_OT_WriteUV.execute
 
 
 class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
@@ -350,9 +399,12 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
         col.prop(settings, "straighten_bevel_strips", toggle=True)
         col.prop(settings, "split_vertical_from_horizontal", toggle=True)
         row = col.row(align=True)
-        row.enabled = bool(settings.split_vertical_from_horizontal)
-        row.prop(settings, "world_up_axis", text="Up")
-        row.prop(settings, "horizontal_angle")
+        axis = row.row(align=True)
+        axis.enabled = settings.split_vertical_from_horizontal or settings.uv_height_mode != "OFF"
+        axis.prop(settings, "world_up_axis", text="Up")
+        angle = row.row(align=True)
+        angle.enabled = settings.split_vertical_from_horizontal
+        angle.prop(settings, "horizontal_angle")
         col.label(text="Straighten and filter options apply on Rebuild")
         col.prop(settings, "line_thickness", slider=True)
         if settings.source_object:
@@ -365,7 +417,12 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
 
         row = layout.row(align=True)
         row.operator("scaffold_graph_debug.write_uv_g5a", icon="UV")
-        layout.operator("scaffold_graph_debug.write_uv_quilts", icon="UV_DATA")
+        col = layout.column(align=True)
+        col.prop(settings, "uv_height_mode")
+        if settings.uv_height_mode != "OFF":
+            col.prop(settings, "uv_height_scale")
+            col.label(text=f"Up {settings.world_up_axis}, shared zero, no packing")
+        col.operator("scaffold_graph_debug.write_uv_quilts", icon="UV_DATA")
         layout.operator("scaffold_graph_debug.export_json", text="SCAFFOLD JSON", icon="EXPORT")
 
     def _draw_group(self, layout, settings, group: str) -> None:

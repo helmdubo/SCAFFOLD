@@ -55,6 +55,7 @@ STITCH_BEVEL_LADDER_REASON = "a bevel strip is laid by itself"
 STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
+STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the selection extent; shared edges only touch
@@ -84,6 +85,16 @@ class IslandAssembly:
     islands: tuple[Island, ...]
     decisions: tuple[StitchDecision, ...]
     island_by_patch_id: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class QuiltTopology:
+    """The selected assembly and its physical cuts, known before the skeleton solve."""
+
+    assembly: IslandAssembly
+    stitched_chain_ids: frozenset[str]
+    uv_cut_chain_ids: tuple[str, ...]
+    uv_cut_source_edge_ids: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -369,6 +380,10 @@ def _directives_by_adjacency(context, adjacencies) -> dict:
     return result
 
 
+def _stitched_chain_ids(assembly: IslandAssembly) -> frozenset[str]:
+    return frozenset(decision.chain_id for decision in assembly.decisions if decision.accepted)
+
+
 def uv_cut_chain_ids(topology, assembly: IslandAssembly) -> tuple[str, ...]:
     """Chains that are UV cuts: a source edge walked on two sides by the patch uses, not stitched by the tree.
 
@@ -379,7 +394,7 @@ def uv_cut_chain_ids(topology, assembly: IslandAssembly) -> tuple[str, ...]:
     listed.
     """
 
-    stitched = {decision.chain_id for decision in assembly.decisions if decision.accepted}
+    stitched = _stitched_chain_ids(assembly)
     side_count: dict[tuple[str, str], int] = {}
     for patch_chain in topology.patch_chains.values():
         for edge_id in topology.chains[patch_chain.chain_id].source_edge_ids:
@@ -387,6 +402,19 @@ def uv_cut_chain_ids(topology, assembly: IslandAssembly) -> tuple[str, ...]:
             side_count[key] = side_count.get(key, 0) + 1
     seams = {chain_id for (chain_id, _edge_id), count in side_count.items() if count >= 2}
     return tuple(sorted(seams - stitched))
+
+
+def compile_quilt_topology(topology, assembly: IslandAssembly) -> QuiltTopology:
+    """Project the selected cuts onto source edges without rebuilding any island."""
+    cuts = uv_cut_chain_ids(topology, assembly)
+    return QuiltTopology(
+        assembly=assembly,
+        stitched_chain_ids=_stitched_chain_ids(assembly),
+        uv_cut_chain_ids=cuts,
+        uv_cut_source_edge_ids=frozenset(
+            str(edge_id) for chain_id in cuts for edge_id in topology.chains[chain_id].source_edge_ids
+        ),
+    )
 
 
 def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices):
@@ -500,6 +528,8 @@ def _border_source_vertices(source) -> set[str]:
 
 
 def _key(mapping, wanted: str):
+    if wanted in mapping:
+        return wanted
     for key in mapping:
         if str(key) == wanted:
             return key
@@ -563,7 +593,7 @@ def _join_placements(
     ):
         if by_filter:
             return True, first_part if len(first_part.triangles) >= len(second_part.triangles) else second_part, ""
-        return False, None, "frame cannot cross between rigid parts"
+        return False, None, STITCH_FRAME_BARRIER
     if len(second_part.triangles) > len(first_part.triangles):
         first_part, second_part, first, second = second_part, first_part, second, first
     child_rotation = unfold_rotation(
@@ -595,8 +625,10 @@ def _overlaps(part: _Placement, moved_triangles, tolerance) -> bool:
     moved = [flat(triangle) for triangle in moved_triangles]
     if not moved:
         return False
-    low = tuple(min(point[i] for triangle in moved for point in triangle) - tolerance for i in range(2))
-    high = tuple(max(point[i] for triangle in moved for point in triangle) + tolerance for i in range(2))
+    moved_low = tuple(min(point[i] for triangle in moved for point in triangle) for i in range(2))
+    moved_high = tuple(max(point[i] for triangle in moved for point in triangle) for i in range(2))
+    low = tuple(value - tolerance for value in moved_low)
+    high = tuple(value + tolerance for value in moved_high)
     placed = []
     for triangle in part.triangles:
         flat_triangle = flat(triangle)
@@ -608,11 +640,16 @@ def _overlaps(part: _Placement, moved_triangles, tolerance) -> bool:
     if not placed:
         return False
     cell = max(high[0] - low[0], high[1] - low[1]) / 32.0 or 1.0
+    # Only cells inside the moved triangles' inclusive index bounds can be queried.
+    first = tuple(int((moved_low[i] - low[i]) // cell) for i in range(2))
+    last = tuple(int((moved_high[i] - low[i]) // cell) for i in range(2))
 
     def cells(triangle):
         xs = [int((point[0] - low[0]) // cell) for point in triangle]
         ys = [int((point[1] - low[1]) // cell) for point in triangle]
-        return [(x, y) for x in range(min(xs), max(xs) + 1) for y in range(min(ys), max(ys) + 1)]
+        x_range = range(max(first[0], min(xs)), min(last[0], max(xs)) + 1)
+        y_range = range(max(first[1], min(ys)), min(last[1], max(ys)) + 1)
+        return [(x, y) for x in x_range for y in y_range]
 
     grid: dict = {}
     for index, triangle in enumerate(placed):

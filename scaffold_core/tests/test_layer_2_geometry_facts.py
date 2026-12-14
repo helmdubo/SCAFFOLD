@@ -98,6 +98,23 @@ def test_single_quad_geometry_facts_are_measured() -> None:
     assert facts.vertex_facts[VertexId("vertex:v0")].position == (0.0, 0.0, 0.0)
 
 
+def test_each_face_is_measured_once_for_vertex_and_fan_angles(monkeypatch):
+    from scaffold_core.layer_2_geometry import build
+    source = make_two_quad_l_source()
+    topology = build_topology_snapshot(source)
+    calls = []
+    original = build._face_corner_angles
+
+    def record(mesh, face):
+        calls.append(face)
+        return original(mesh, face)
+
+    monkeypatch.setattr(build, "_face_corner_angles", record)
+    facts = build_geometry_facts(source, topology)
+    assert sorted(calls) == sorted(source.faces)
+    assert sum(f.interior_angle_sum for f in facts.local_face_fan_facts.values()) == pytest.approx(4 * pi)
+
+
 def test_two_quad_patch_geometry_aggregates_source_faces() -> None:
     source = make_two_quad_l_source()
     topology = build_topology_snapshot(source)

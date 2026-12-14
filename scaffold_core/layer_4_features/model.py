@@ -5,8 +5,9 @@ Rules:
 - Frozen feature model only: candidates, instances, constraints, options.
 - Candidates are evidence (G0 DD-15); suppressed instances are retained with
   their reason (DD-20).
-- A FeatureConstraint is self-contained (G0_full section 15) and is the only
-  channel into Layer 5 solve (DD-18, DD-26).
+- A FeatureConstraint is self-contained (G0 DD-50, DD-54) and is the only
+  channel into Layer 5 solve (DD-18, DD-26). See the original §15 in
+  a47b8568:docs/architecture/G0_full.md.
 - No world axes, no H/V, no surface-role vocabulary.
 - Bevel records (BevelInstance) are evidence for later user-option filters;
   Layer 5 never reads them. A marked bevel strip reaches the solve only

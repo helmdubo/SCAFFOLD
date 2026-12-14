@@ -7,6 +7,10 @@ FeatureConstraint (DD-18, DD-26): STRAIGHT_STRIP and, since plan Slice AF,
 STRAIGHT_LADDER. The user-filter stage exists since plan Slice AH (G0
 DD-55): G5a reads it only through SeamDirective.
 
+For new constraints and seam decisions, apply
+[From recognition to UV constraints](../architecture/design_decisions.md#from-recognition-to-uv-constraints).
+A recognition threshold alone cannot impose a UV equality or choose a stitch.
+
 ## Consumed API (validated by tracer + overlay consumption)
 
 ```text

@@ -934,6 +934,61 @@ def test_overlap_gate_triangulates_concave_faces_and_ignores_touching_triangles(
     assert _triangles_overlap(square_a, inside, 1e-9)
 
 
+@pytest.mark.parametrize("scale", (2.0**-12, 1.0, 2.0**20))
+def test_overlap_grid_matches_all_pairs_at_cell_boundaries(scale) -> None:
+    from scaffold_core.layer_5_runtime.islands import _Placement, _overlaps, _triangles_overlap
+
+    # With tolerance 1/16 the padded query spans 32 by 8 cells of unit width.
+    # Each end triangle fits in just one cell, including the last row and column.
+    moved = [
+        ((-16, -4), (-15.25, -4), (-16, -3.25)),
+        ((-1.0625, -1.0625), (-0.0625, -1.0625), (-0.0625, -0.0625)),
+        ((15.875, 3.875), (15.125, 3.875), (15.875, 3.125)),
+    ]
+    cases = [
+        (moved[0], True),
+        (moved[-1], True),
+        (((-0.0625, -1.0625), (1, -1.0625), (-0.0625, -0.0625)), False),  # shared edge
+        (((-0.0625, -0.0625), (1, 0), (0, 1)), False),  # shared vertex
+        (((-0.09375, -1), (1, -1), (-0.09375, 0)), False),  # within tolerance
+        (((-0.25, -1), (1, -1), (-0.25, 0)), True),  # across a cell boundary
+    ]
+
+    def scaled(triangle):
+        return tuple((x * scale, y * scale) for x, y in triangle)
+
+    def lift(triangle):
+        return tuple((-y, x, 0.0) for x, y in triangle)  # plane basis for +Z
+
+    tolerance = scale / 16
+    queries = [scaled(triangle) for triangle in moved]
+    for candidate, expected in cases:
+        placed = [scaled(((1, 1), (2, 1), (1, 2))), scaled(candidate)]
+        brute = any(_triangles_overlap(a, b, tolerance) for a in placed for b in queries)
+        assert brute is expected
+        part = _Placement({}, {}, (0.0, 0.0, 1.0), [lift(t) for t in placed])
+        assert _overlaps(part, [lift(t) for t in queries], tolerance) is brute
+
+
+def test_overlap_grid_bounds_huge_placed_triangles_by_the_query(monkeypatch) -> None:
+    from scaffold_core.layer_5_runtime import islands
+
+    def bounded_range(*args):
+        # Fail before a regression can allocate hundreds of billions of cells.
+        indices = range(*args)
+        assert len(indices) <= 33
+        return indices
+
+    monkeypatch.setattr(islands, "range", bounded_range, raising=False)
+    size = 10000.0
+    diagonal = ((-size, size, 0.0), (size, -size, 0.0))
+    moved = [((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))]
+    part = islands._Placement({}, {}, (0.0, 0.0, 1.0), [(*diagonal, (-size, -size, 0.0))])
+    assert not islands._overlaps(part, moved, 0.02)
+    part.triangles.append((*diagonal, (size, size, 0.0)))
+    assert islands._overlaps(part, moved, 0.02)
+
+
 def test_warp_is_measured_at_the_patch_scale_not_by_one_short_edge() -> None:
     # buildings walls/f1352: a 12 x 8 m face with one vertex 1 cm off its plane
     # has a 2 cm edge tilted 63 degrees out of the plane; walls/f1411 is a
@@ -2158,17 +2213,18 @@ def test_pinch_vertex_keeps_its_pin_on_both_boundary_passes(monkeypatch) -> None
     assert written[("f1", "v5")].uv == written[("f3", "v5")].uv
 
 
-def test_seam_cut_mid_chain_vertex_stays_unpinned_with_diagnostics() -> None:
-    # A kinked self-seam splits into two runs at a mid-chain vertex that has
-    # one occurrence per seam side, and the two sides solve to different UVs.
-    # The run's own seam edge has both sides' faces, so the run end does not
-    # name its side: both sides stay unpinned with a diagnostic instead of
-    # sharing one pin.
+def test_seam_cut_mid_chain_vertex_without_side_facts_stays_unpinned_with_diagnostics() -> None:
+    # Without a face per segment, each seam edge still touches both sides.
     source = make_segmented_cylinder_tube_without_caps_with_one_seam_source()
     kink = SourceVertexId("v_a_m")
     vertices = dict(source.vertices)
     vertices[kink] = MeshVertexRef(kink, (1.5, 0.0, 1.0))
-    result = _solve(replace(source, vertices=vertices))
+    ctx = run_pass_1_relations(run_pass_0(replace(source, vertices=vertices)))
+    sides = {
+        key: replace(side, segment_side_face_ids=())
+        for key, side in ctx.geometry_facts.patch_chain_facts.items()
+    }
+    result = run_skeleton_solve(replace(ctx, geometry_facts=replace(ctx.geometry_facts, patch_chain_facts=sides)))
 
     unresolved = [
         diagnostic
@@ -2176,6 +2232,7 @@ def test_seam_cut_mid_chain_vertex_stays_unpinned_with_diagnostics() -> None:
         if diagnostic.startswith("run end on a seam-cut mid-chain vertex touches both seam sides")
     ]
     assert len(unresolved) == 4  # two run ends meet at the kink on each seam side
+    assert sum("MISSING_OCCURRENCE" in r.issues for c in result.constraints for r in c.runs) == 4
     assert not any(vertex.source_vertex_id == "v_a_m" for vertex in result.vertices)
 
 
@@ -2630,6 +2687,9 @@ class _FakeFaces(list):
     def ensure_lookup_table(self) -> None:
         pass
 
+    def index_update(self) -> None:
+        pass
+
 
 def _write_with_fake_bmesh(monkeypatch, source, result, mode: str) -> dict:
     """Run the real uv_transfer write on a fake BMesh; UV data per (face, vertex)."""
@@ -2643,7 +2703,10 @@ def _write_with_fake_bmesh(monkeypatch, source, result, mode: str) -> dict:
     )
     bm = SimpleNamespace(
         faces=faces,
-        loops=SimpleNamespace(layers=SimpleNamespace(uv=SimpleNamespace(verify=lambda: "uv"))),
+        verts=SimpleNamespace(index_update=lambda: None),
+        loops=SimpleNamespace(layers=SimpleNamespace(
+            uv=SimpleNamespace(active=None, verify=lambda: "uv"), bool={},
+        )),
         from_mesh=lambda mesh: None,
         to_mesh=lambda mesh: None,
         free=lambda: None,

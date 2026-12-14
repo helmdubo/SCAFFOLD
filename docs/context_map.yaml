@@ -33,6 +33,7 @@ phase_allowed_dirs:
     - scaffold_core/layer_1_topology
     - scaffold_core/layer_2_geometry
     - scaffold_core/layer_3_relations
+    - scaffold_core/layer_4_features
     - scaffold_core/layer_5_runtime
     - scaffold_core/user_filters
     - scaffold_core/pipeline
@@ -58,7 +59,6 @@ phase_forbidden_dirs:
     - scaffold_core/api
     - scaffold_core/ui
   G5a:
-    - scaffold_core/layer_4_features
     - scaffold_core/api
     - scaffold_core/ui
 
@@ -125,6 +125,9 @@ task_routes:
   g3_relations:
     - docs/phases/G3_derived_relations.md
     - G0.md
+  g4a_features:
+    - docs/phases/G4a_strip_feature.md
+    - G0.md
   g5a_runtime:
     - docs/phases/G5a_skeleton_runtime.md
     - docs/agent_rules/blender_boundaries.md
@@ -146,7 +149,8 @@ task_routes:
   overengineering:
     - docs/agent_rules/anti_overengineering.md
   file_tree:
-    - docs/reference/file_tree_target.md
+    - AGENTS.md
+    - README.md
   chain_refinement:
     - docs/layers/layer_1_topology.md
     - docs/architecture/design_decisions.md

@@ -24,12 +24,12 @@ from scaffold_core.layer_0_source.snapshot import (
 )
 
 
-def read_source_mesh_from_blender(context: object) -> SourceMeshSnapshot:
+def read_source_mesh_from_blender(context: object, *, include_face_strength: bool = True) -> SourceMeshSnapshot:
     """Convert the active Blender mesh object into SourceMeshSnapshot.
 
     G1 reads mesh topology, selected faces and source edge marks only; the
-    raw Blender Face Strength class per face is read where the attribute
-    exists. It does not build Layer 1 topology and does not write data back
+    optional Blender Face Strength class is read when requested and present.
+    It does not build Layer 1 topology and does not write data back
     to Blender.
     """
 
@@ -70,7 +70,7 @@ def read_source_mesh_from_blender(context: object) -> SourceMeshSnapshot:
     faces: dict[SourceFaceId, MeshFaceRef] = {}
     selected_face_ids: list[SourceFaceId] = []
     object_mode_selects_all_faces = getattr(active_object, "mode", None) == "OBJECT"
-    face_strengths = _face_strength_values(mesh)
+    face_strengths = _face_strength_values(mesh) if include_face_strength else None
     for polygon in mesh.polygons:
         face_id = SourceFaceId(f"f{polygon.index}")
         vertex_ids = tuple(SourceVertexId(f"v{vertex_index}") for vertex_index in polygon.vertices)
